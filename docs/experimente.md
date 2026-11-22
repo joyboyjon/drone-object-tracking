@@ -139,3 +139,68 @@ Evolutia increderii modelului pentru fiecare tinta, la alegere si in momentele i
 ### Imbunatatiri planificate (M5)
 
 - Incredere minima pentru alegerea automata a tintei (de exemplu 0.4), pentru a evita tintele detectate slab.
+
+## Antrenare pe VisDrone: alegerea rezolutiei
+
+Test de durata: o epoca pe 10% din imaginile de antrenare (647 imagini), model yolo26n, pe procesor, cu mosaic activ.
+
+| imgsz | Antrenare (10%) | Epoca completa (estimare) | Epoci in 34 de ore |
+|------:|----------------:|--------------------------:|-------------------:|
+|   640 |            3:53 |                   ~40 min |                ~50 |
+|   960 |           11:29 |                   ~2 ore  |                ~17 |
+
+- La 960, antrenarea este de aproape 3 ori mai lenta decat la 640.
+- Am ales 640 pentru antrenarea principala, pentru a avea suficiente epoci.
+- Dupa o singura epoca, modelul antrenat la 960 gasea deja mai multi pietoni (recall 0.279 fata de 0.173 la 640), ceea ce confirma ca rezolutia mare ajuta la obiectele mici.
+- Plan: antrenare principala la 640, urmata eventual de o rafinare scurta la 960, pornind de la modelul obtinut.
+
+## Antrenare pe VisDrone
+
+Model: yolo26n, pornind de la ponderile COCO (fine-tuning), antrenat pe VisDrone2019-DET (6471 imagini de antrenare, 548 de validare), la imgsz=640, pe procesor.
+
+- Durata: 36 de epoci in 34 de ore (limita de timp), in medie aproximativ 57 de minute pe epoca.
+- Rezultat pe setul de validare VisDrone: mAP50 = 0.324, mAP50-95 = 0.176.
+- Pe clase: pieton mAP50 = 0.353, persoane (people) mAP50 = 0.269, masina mAP50 = 0.737.
+
+Observatii despre antrenare:
+
+- Pierderile pe setul de validare au scazut pana la final, deci modelul nu a memorat imaginile de antrenare (fara overfitting).
+- Spre final, scorurile au crescut tot mai lent, in principal pentru ca rata de invatare a fost redusa aproape de zero pentru a incadra antrenarea in limita de timp. O antrenare suplimentara ar putea aduce imbunatatiri.
+- Durata medie a unei epoci a fost mai mare decat cea estimata din testul scurt (57 fata de 40 de minute), probabil din cauza incalzirii procesorului la sarcina maxima timp de multe ore.
+
+## Comparatie: modele COCO si modelul antrenat pe VisDrone
+
+Test pe clipul din Shinjuku (628 de cadre). Pentru modelul VisDrone, persoanele includ clasele "pedestrian" si "people".
+
+### Prag de incredere implicit (0.25)
+
+| Model             | imgsz | Persoane/cadru | Masini/cadru | Incredere persoane | FPS  |
+|-------------------|------:|---------------:|-------------:|-------------------:|-----:|
+| yolo11n (COCO)    |  1280 |           18,5 |          8,5 |               0,39 | 12,9 |
+| yolo26n (COCO)    |  1280 |           16,2 |          7,8 |               0,38 | 13,1 |
+| yolo26n VisDrone  |   640 |           54,7 |          7,5 |               0,40 | 23,2 |
+| yolo26n VisDrone  |   960 |           64,9 |         12,2 |               0,45 | 17,1 |
+| yolo26n VisDrone  |  1280 |           71,8 |         11,9 |               0,46 | 12,5 |
+
+### Prag de incredere 0.4 (doar detectiile sigure)
+
+| Model             | imgsz | Persoane/cadru | Masini/cadru | Incredere persoane | FPS  |
+|-------------------|------:|---------------:|-------------:|-------------------:|-----:|
+| yolo11n (COCO)    |  1280 |            7,5 |          5,7 |               0,50 | 11,3 |
+| yolo26n VisDrone  |   960 |           37,4 |          9,1 |               0,54 | 16,3 |
+
+### Concluzii
+
+- Modelul antrenat pe VisDrone detecteaza de aproximativ 3.5 ori mai multe persoane decat cel mai bun model COCO la pragul implicit si de 5 ori mai multe la pragul 0.4.
+- Diferenta se pastreaza si la pragul 0.4, deci avantajul nu provine din detectii nesigure.
+- Modelul VisDrone ruleaza mai repede (960 fata de 1280) si cu incredere medie mai mare.
+- Antrenarea pe imagini filmate din drona rezolva problema observata anterior: persoanele vazute de sus erau detectate slab de modelele antrenate pe fotografii obisnuite.
+- Configuratie aleasa: **yolo26n VisDrone, imgsz=960**.
+
+### Greseli observate (model VisDrone, imgsz=960)
+
+- Detectie dubla: o persoana aflata la marginea cadrului, in stanga-jos, a fost detectata pentru scurt timp ca doua persoane (piciorul intr-un chenar separat).
+- Fals pozitive statice: un stalp indepartat (stanga, sus) si un semafor (stanga, la mijloc) sunt detectate ca persoane. Obiectele verticale, subtiri si inchise la culoare, vazute de departe, seamana cu persoanele mici.
+- Fals pozitive de scurta durata: o parte a unei masini (roata) care trecea pe langa semafor a fost detectata pentru scurt timp ca persoana.
+- La pragul 0.4, cateva persoane reale nu au fost detectate o perioada de timp: pragul mai mare elimina si o parte din detectiile corecte, dar nesigure.
+- Valorile din tabele reprezinta detectiile modelului, nu numarul real de persoane; precizia pe setul de validare este 0.45.

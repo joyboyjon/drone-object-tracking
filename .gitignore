@@ -222,3 +222,7 @@ __marimo__/
 # modele YOLO descarcate si videoclipuri de test (fisiere mari)
 *.pt
 videos/
+
+# set de date si rezultate ale antrenarii (fisiere mari)
+datasets/
+runs/
