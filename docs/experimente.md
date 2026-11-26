@@ -41,7 +41,7 @@ Am masurat cate ID-uri diferite apar pe ecran si care este cel mai mare ID atrib
 Parametri modificati in `config/bytetrack_custom.yaml`:
 
 - `new_track_thresh`: 0.25 -> 0.4 (increderea minima pentru a porni o urmarire noua)
-- `track_buffer`: 30 -> 60 (cate cadre este pastrat un obiect pierdut, aprox. 6 secunde)
+- `track_buffer`: 30 -> 60 (cate cadre este pastrat un obiect pierdut, aprox. 2 secunde)
 
 ### Concluzii
 
@@ -197,10 +197,81 @@ Test pe clipul din Shinjuku (628 de cadre). Pentru modelul VisDrone, persoanele 
 - Antrenarea pe imagini filmate din drona rezolva problema observata anterior: persoanele vazute de sus erau detectate slab de modelele antrenate pe fotografii obisnuite.
 - Configuratie aleasa: **yolo26n VisDrone, imgsz=960**.
 
-### Greseli observate (model VisDrone, imgsz=960)
+### Greseli observate (model VisDrone antrenat la 640, rulat la imgsz=960)
 
 - Detectie dubla: o persoana aflata la marginea cadrului, in stanga-jos, a fost detectata pentru scurt timp ca doua persoane (piciorul intr-un chenar separat).
 - Fals pozitive statice: un stalp indepartat (stanga, sus) si un semafor (stanga, la mijloc) sunt detectate ca persoane. Obiectele verticale, subtiri si inchise la culoare, vazute de departe, seamana cu persoanele mici.
 - Fals pozitive de scurta durata: o parte a unei masini (roata) care trecea pe langa semafor a fost detectata pentru scurt timp ca persoana.
 - La pragul 0.4, cateva persoane reale nu au fost detectate o perioada de timp: pragul mai mare elimina si o parte din detectiile corecte, dar nesigure.
 - Valorile din tabele reprezinta detectiile modelului, nu numarul real de persoane; precizia pe setul de validare este 0.45.
+
+## Rafinare la 960
+
+Modelul antrenat la 640 a fost antrenat in continuare la imgsz=960, pornind de la ponderile obtinute (fine-tuning in doua etape), pe procesor, cu o limita de 60 de ore.
+
+### Desfasurarea rafinarii
+
+- 32 de epoci in 60 de ore (prima epoca aproximativ 2.7 ore, restul aproximativ 1.9 ore fiecare).
+- In primele epoci scorul a scazut usor (mAP50 de la 0.387 la 0.372 la epocile 4-6), deoarece rata de invatare a crescut la valoarea maxima dupa epocile de incalzire. Scorul a revenit si a depasit 0.40 incepand cu epoca 11.
+- Pierderile pe validare au scazut pana la final (fara overfitting). La final, scorul inca crestea usor, dar rata de invatare era aproape de zero.
+
+### Rezultate pe setul de validare VisDrone
+
+Pentru a separa efectul rezolutiei de efectul antrenarii suplimentare, modelul antrenat la 640 a fost validat si la 960:
+
+| Model                                          | Rezolutie validare | mAP50 total | mAP50 pieton | mAP50 people | mAP50 masina |
+|------------------------------------------------|-------------------:|------------:|-------------:|-------------:|-------------:|
+| Antrenat la 640 (34 h)                         |                640 |       0.324 |        0.353 |        0.269 |        0.737 |
+| Antrenat la 640 (34 h)                         |                960 |       0.382 |        0.454 |        0.318 |        0.805 |
+| Antrenat la 640 + rafinat la 960 (34 h + 60 h) |                960 |       0.432 |        0.504 |        0.387 |        0.824 |
+
+Precizie / recall (rezultat total):
+
+| Model                            | Rezolutie validare | Precizie | Recall | mAP50-95 |
+|----------------------------------|-------------------:|---------:|-------:|---------:|
+| Antrenat la 640                  |                640 |    0.451 |  0.337 |    0.176 |
+| Antrenat la 640                  |                960 |    0.475 |  0.400 |    0.220 |
+| Antrenat la 640 + rafinat la 960 |                960 |    0.525 |  0.431 |    0.250 |
+
+Concluzii:
+
+- Doar cresterea rezolutiei de validare (acelasi model) imbunatateste mAP50 total cu 0.058, iar pe cel al pietonilor cu 0.101: persoanele mici sunt vazute mult mai bine la rezolutie mare.
+- Rafinarea la 960 adauga inca 0.050 la mAP50 total si la pietoni, respectiv 0.069 la clasa "people", comparativ cu modelul vechi validat la aceeasi rezolutie.
+- Precizia creste de la 0.475 la 0.525, deci modelul rafinat face mai putine detectii gresite.
+- Cele doua efecte (rezolutia si antrenarea suplimentara) au contributii comparabile pe total; la pietoni, rezolutia conteaza mai mult.
+
+### Matricea de confuzie (observatii)
+
+- Clasele "pedestrian" si "people" sunt des confundate intre ele. Pentru aplicatie confuzia nu conteaza, deoarece ambele sunt tratate ca persoana.
+- Persoanele pe motocicleta sunt uneori detectate ca pietoni si invers, deoarece de sus arata asemanator.
+- Masinile sunt confundate in principal cu dubele.
+- Aproximativ 2000 de pietoni din setul de validare nu au fost detectati deloc.
+
+### Test pe clipul din Shinjuku (imgsz=960)
+
+| Model                         | Prag | Persoane/cadru | Masini/cadru | Incredere persoane | FPS  |
+|-------------------------------|-----:|---------------:|-------------:|-------------------:|-----:|
+| Antrenat la 640               | 0.25 |           64,9 |         12,2 |               0,45 | 17,1 |
+| Antrenat la 640 + rafinat 960 | 0.25 |           66,4 |         11,5 |               0,48 | 17,0 |
+| Antrenat la 640               | 0.4  |           37,4 |          9,1 |               0,54 | 16,3 |
+| Antrenat la 640 + rafinat 960 | 0.4  |           42,7 |          9,1 |               0,56 | 17,7 |
+
+- La pragul 0.25, numarul de persoane detectate este aproape acelasi, dar increderea medie creste. Probabil modelul rafinat face mai putine detectii false si gaseste mai multe persoane reale, iar cele doua efecte se compenseaza partial la numarare.
+- La pragul 0.4, modelul rafinat detecteaza cu aproximativ 14% mai multe persoane sigure.
+- Viteza este aceeasi (aceeasi arhitectura a modelului).
+- Greselile observate anterior s-au redus: stalpul apropiat nu mai este detectat ca persoana; stalpul indepartat este inca detectat uneori, dar mai rar decat inainte; o parte din rotile unei masini este detectata ca persoana timp de 2-3 secunde, apoi detectia dispare.
+- Modelul rafinat detecteaza si persoane foarte mici, aflate departe de camera, care nu erau detectate inainte.
+- Configuratie aleasa pentru aplicatie: **yolo26n antrenat pe VisDrone la 640 si rafinat la 960, imgsz=960**.
+
+## Comparatie vizuala: inainte si dupa antrenare
+
+Script: `experiments/compare_models.py`. Ruleaza trei modele pe acelasi clip si salveaza un video cu imaginile una langa alta (`videos/comparatie_modele.mp4`), plus cadrele 100, 300 si 500 ca imagini (`docs/comparatie_cadru_*.jpg`). Prag de incredere: 0.4.
+
+| Model                              | imgsz | Persoane/cadru |
+|------------------------------------|------:|---------------:|
+| yolo11n COCO (folosit inainte)     |  1280 |            7,5 |
+| yolo26n COCO (inainte de antrenare)|  1280 |            6,0 |
+| yolo26n VisDrone rafinat           |   960 |           42,7 |
+
+- Diferenta dintre al doilea si al treilea model este doar antrenarea: acelasi model, inainte si dupa antrenarea pe VisDrone.
+- Fara antrenare, yolo26n este putin mai slab decat yolo11n pe acest clip; dupa antrenare, detecteaza de aproximativ 7 ori mai multe persoane sigure decat inainte.

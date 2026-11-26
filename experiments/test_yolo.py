@@ -4,8 +4,9 @@ import cv2
 from ultralytics import YOLO
 
 VIDEO_PATH = "videos/test1-Sinjuku-Tokyo.mp4"
-MODEL_NAME = "yolo11n.pt"
-IMG_SIZE = 1280
+MODEL_NAME = "models/yolo26n_visdrone_960.pt"
+IMG_SIZE = 960
+CONF_THRESHOLD = 0.4   # pragul de incredere (implicit in YOLO: 0.25)
 
 # Numele claselor numarate; acopera atat modelele COCO, cat si VisDrone
 PERSON_NAMES = {"person", "pedestrian", "people"}
@@ -37,7 +38,7 @@ while True:
     if not ok:
         break
 
-    results = model(frame, imgsz=IMG_SIZE, conf=0.4, verbose=False)
+    results = model(frame, imgsz=IMG_SIZE, conf=CONF_THRESHOLD, verbose=False)
     annotated = results[0].plot()
 
     classes = results[0].boxes.cls.int().tolist()
@@ -72,7 +73,7 @@ total_time = time.time() - start_time
 video.release()
 cv2.destroyAllWindows()
 
-print(f"Model: {MODEL_NAME}, imgsz: {IMG_SIZE}")
+print(f"Model: {MODEL_NAME}, imgsz: {IMG_SIZE}, prag: {CONF_THRESHOLD}")
 print(f"Cadre procesate: {frame_count}")
 print(f"Medie persoane/cadru: {total_persons / frame_count:.1f}")
 print(f"Medie masini/cadru: {total_cars / frame_count:.1f}")

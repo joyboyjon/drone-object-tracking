@@ -12,12 +12,12 @@ from drone_tracker.motion import MotionAnalyzer
 from drone_tracker.web_server import SharedState, create_app
 
 VIDEO_PATH = "videos/test1-Sinjuku-Tokyo.mp4"
-MODEL_NAME = "yolo11n.pt"
-IMG_SIZE = 1280
-TRACKED_CLASSES = [0, 2]  # 0 = persoana, 2 = masina
+MODEL_NAME = "models/yolo26n_visdrone_960.pt"
+IMG_SIZE = 960
+TRACKED_CLASSES = [0, 1, 3]  # VisDrone: 0 = pedestrian, 1 = people, 3 = car
 TRACKER_CONFIG = "config/bytetrack_custom.yaml"
 
-TARGET_CLASS = 0
+TARGET_CLASSES = [0, 1]      # tinta: persoane (pedestrian si people)
 SIZE_RULE = "largest"
 MAX_LOST_FRAMES = 60
 
@@ -39,7 +39,7 @@ def run_test(state):
     # iar trackerul, tinta si traseele sunt resetate
     model = YOLO(MODEL_NAME)
     source = VideoSource(VIDEO_PATH)
-    selector = TargetSelector(TARGET_CLASS, SIZE_RULE, MAX_LOST_FRAMES)
+    selector = TargetSelector(TARGET_CLASSES, SIZE_RULE, MAX_LOST_FRAMES)
     motion = MotionAnalyzer(source.fps, history_size=None, speed_window=20)
     state.add_event(f"--- Test nou | sursa: {source.width}x{source.height}, "
                     f"{source.fps:.0f} FPS ---")

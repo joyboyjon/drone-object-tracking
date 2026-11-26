@@ -3,8 +3,8 @@ import math
 class TargetSelector:
     """Alege automat tinta dupa tip si marime si o pastreaza intre cadre."""
 
-    def __init__(self, target_class, size_rule="largest", max_lost_frames=60):
-        self.target_class = target_class
+    def __init__(self, target_classes, size_rule="largest", max_lost_frames=60):
+        self.target_classes = target_classes   # lista claselor acceptate ca tinta
         self.size_rule = size_rule
         self.max_lost_frames = max_lost_frames
         self.target_id = None
@@ -29,7 +29,7 @@ class TargetSelector:
             self.lost_frames = 0
 
         # 2. Nu avem tinta: alegem una noua
-        candidates = [t for t in tracks if t.class_id == self.target_class]
+        candidates = [t for t in tracks if t.class_id in self.target_classes]
         if not candidates:
             return None
 
