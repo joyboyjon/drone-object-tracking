@@ -15,8 +15,12 @@ Drona este simulata: camera ei este o fereastra care se deplaseaza peste o filma
   - manual: operatorul da click pe o persoana in pagina web.
 - **Analiza miscarii tintei**: pozitie, viteza, directie si traseul parcurs.
 - **Drona virtuala cu control PID**: drona isi ajusteaza singura pozitia ca tinta sa ramana in centrul imaginii.
+- **Controlul operatorului**: mod AUTO (drona urmareste tinta) sau MANUAL (operatorul misca drona cu butoane sau cu sagetile tastaturii), zoom intre 1x si 2x, eliberarea tintei.
 - **Comunicatie MQTT** intre drona si statia de la sol (telemetrie, evenimente, stare, comenzi).
-- **Panou de control web**: imaginea dronei, scena completa, starea sistemului, jurnalul de evenimente si butoane de test (start, pauza, reluare).
+- **Doua moduri de rulare**:
+  - **test**: fiecare cadru este procesat; pauza si reluarea testului (rezultate repetabile);
+  - **misiune**: imagine in timp real, ca de la o camera reala (cadrele care nu pot fi procesate la timp sunt sarite), fara pauza, cu un panou in stilul unei statii de control la sol.
+- **Interfata operatorului (IOC)**: imaginea dronei, harta zonei, starea tintei si a dronei, jurnalul misiunii si comenzile operatorului.
 
 ## Arhitectura
 
@@ -51,7 +55,7 @@ Topicuri MQTT:
 | `drona/telemetrie` | drona -> statie | FPS, obiecte, tinta, miscarea tintei, eroarea de centrare        |
 | `drona/evenimente` | drona -> statie | tinta noua, pierduta, regasita, abandonata, rezumatul rularii    |
 | `drona/stare`      | drona -> statie | drona ruleaza sau este pe pauza                                  |
-| `drona/comenzi`    | statie -> drona | start, pauza, reluare, alegerea tintei prin click                |
+| `drona/comenzi`    | statie -> drona | start, pauza, reluare, click pe tinta, mod AUTO/MANUAL, miscare manuala, zoom, eliberarea tintei |
 
 Imaginile video nu trec prin MQTT (protocolul este gandit pentru mesaje mici), ci direct prin HTTP.
 
@@ -89,12 +93,29 @@ Imaginile video nu trec prin MQTT (protocolul este gandit pentru mesaje mici), c
 python main.py
 ```
 
-Se deschide in browser `http://127.0.0.1:5000` si se apasa **Start**. Click pe o persoana din imaginea dronei o alege ca tinta.
+Se deschide in browser `http://127.0.0.1:5000` si se apasa **Start** (in modul misiune: **START MISIUNE**). Modul de rulare se alege din setarea `MODE` din `main.py` (`"test"` sau `"misiune"`).
+
+Comenzile operatorului:
+
+| Comanda          | Buton                 | Tasta     |
+|------------------|-----------------------|-----------|
+| Alegerea tintei  | click pe o persoana   | -         |
+| Mod automat      | AUTO                  | A         |
+| Mod manual       | MANUAL                | M         |
+| Miscare manuala  | sagetile din pagina   | sagetile  |
+| Zoom             | Zoom + / Zoom -       | + / -     |
+| Eliberarea tintei| Elibereaza tinta      | E         |
 
 Monitorul MQTT (optional, intr-un al doilea terminal) afiseaza toate mesajele dronei:
 
 ```powershell
 python experiments/mqtt_monitor.py
+```
+
+Acelasi lucru se poate vedea si cu utilitarul inclus in Mosquitto:
+
+```powershell
+& "C:\Program Files\mosquitto\mosquitto_sub.exe" -t "drona/#" -v
 ```
 
 Oprirea aplicatiei: `Ctrl+C` in terminal.
@@ -103,6 +124,7 @@ Oprirea aplicatiei: `Ctrl+C` in terminal.
 
 | Setare            | Valoare implicita                 | Rol                                                    |
 |-------------------|-----------------------------------|--------------------------------------------------------|
+| `MODE`            | `"test"`                          | modul de rulare: `"test"` sau `"misiune"`               |
 | `MODEL_NAME`      | `models/yolo26n_visdrone_960.pt`  | modelul de detectie                                     |
 | `IMG_SIZE`        | 960                               | rezolutia la care ruleaza modelul                       |
 | `TARGET_CLASSES`  | `[0, 1]`                          | clasele acceptate ca tinta (pietoni si persoane)        |
@@ -130,7 +152,9 @@ drone-object-tracking/
 │   ├── drawing.py              # desenarea pe imagini
 │   ├── mqtt_link.py            # conexiunea MQTT
 │   ├── web_server.py           # serverul web al statiei de la sol
-│   └── templates/index.html    # panoul de control
+│   └── templates/
+│       ├── index.html          # panoul de control (modul test)
+│       └── misiune.html        # panoul statiei de control (modul misiune)
 ├── experiments/
 │   ├── test_yolo.py            # comparatia modelelor si rezolutiilor
 │   ├── train_visdrone.py       # antrenarea pe VisDrone
@@ -163,6 +187,8 @@ Toate masuratorile sunt descrise in [docs/experimente.md](docs/experimente.md).
 
 **Drona virtuala**: urmareste tinta fara oscilatii; dupa alegerea unei tinte, o aduce in centrul imaginii in aproximativ 1.5 secunde.
 
+**Modul misiune**: laptopul proceseaza aproximativ 11-13 cadre pe secunda din cele 30 ale clipului, deci aproximativ 60% din cadre sunt sarite. Tinta este pierduta mai des decat in modul test, deoarece persoanele se deplaseaza mai mult intre doua cadre procesate.
+
 ## Limitari
 
 - Drona este simulata; viteza si distantele sunt masurate in pixeli, nu in metri.
@@ -170,6 +196,7 @@ Toate masuratorile sunt descrise in [docs/experimente.md](docs/experimente.md).
 - Cand fereastra dronei ajunge la marginea scenei, tinta nu mai poate fi adusa in centru.
 - La persoanele foarte mici, trackerul atribuie uneori un ID nou aceleiasi persoane, iar tinta este considerata pierduta.
 - Modelul confunda uneori obiecte verticale indepartate (stalpi) cu persoane.
+- In modul misiune, cadrele sarite fac urmarirea mai dificila (persoanele se deplaseaza mai mult intre doua cadre procesate).
 - Sistemul a fost testat pe un singur clip, filmat noaptea, de la o camera fixa.
 
 ## Dezvoltari viitoare
@@ -177,7 +204,6 @@ Toate masuratorile sunt descrise in [docs/experimente.md](docs/experimente.md).
 - Regasirea tintei dupa pozitie, marime si culoare, cand trackerul ii atribuie un ID nou.
 - Alegerea tintei dupa culoarea hainelor.
 - Testarea pe filmari reale din drona si pe imagini de zi.
-- Un mod "misiune" al interfetei, in timp real, in stilul unei statii de control la sol.
 - Conectarea unei drone reale, prin aceeasi interfata ca drona virtuala.
 
 ## Jurnalul dezvoltarii
@@ -203,3 +229,7 @@ Cum a evoluat proiectul, ce probleme au aparut si cum au fost rezolvate. Detalii
 9. **Drona virtuala cu control PID.** Drona isi ajusteaza singura pozitia: un regulator PID transforma distanta dintre tinta si centrul imaginii in viteza de deplasare. Drona urmareste tinta fara oscilatii si o aduce in centru in aproximativ 1.5 secunde dupa alegere.
 
 10. **Comunicatia MQTT.** Drona si statia de la sol au fost separate: comunica doar prin brokerul Mosquitto, pe patru topicuri (telemetrie, evenimente, stare, comenzi). Un program separat de monitorizare, precum si utilitarul `mosquitto_sub`, pot primi toate datele dronei fara nicio modificare in sistem.
+
+11. **Controlul operatorului.** Operatorul poate prelua oricand controlul: modul MANUAL (miscare cu butoane sau sageti), zoom si eliberarea tintei. La prima comanda de miscare, drona trece singura in modul manual. Zoom-ul a fost limitat la 1x-2x, 1x fiind inaltimea maxima de zbor.
+
+12. **Modul misiune.** Am adaugat un mod in timp real, ca de la o camera reala, cu un panou in stilul unei statii de control la sol. Prima detectie a modelului dura aproximativ 2 secunde si facea ca primele secunde ale misiunii sa fie sarite; problema a fost rezolvata printr-o detectie de "incalzire" inainte de pornirea ceasului misiunii.
