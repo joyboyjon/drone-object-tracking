@@ -2,6 +2,7 @@ import math
 import threading
 import time
 
+import numpy as np
 from ultralytics import YOLO
 
 from drone_tracker.video_source import VideoSource
@@ -113,6 +114,13 @@ def run_test(state, link):
                               edge_lost_frames=EDGE_LOST_FRAMES,
                               frame_size=VIEW_SIZE)
     motion = MotionAnalyzer(source.fps, history_size=None, speed_window=20)
+    # Incalzirea modelului: prima detectie dureaza mult (biblioteca isi pregateste
+    # calculele). O facem pe o imagine goala, inainte sa porneasca ceasul misiunii,
+    # ca primul cadru real sa nu fie intarziat.
+    blank = np.zeros((source.height, source.width, 3), dtype=np.uint8)
+    model.track(blank, imgsz=IMG_SIZE, classes=TRACKED_CLASSES, persist=True,
+                tracker=TRACKER_CONFIG, verbose=False)
+
     # Stergem comenzile si click-urile ramase din rularea anterioara
     state.pop_drone_commands()
     state.pop_click()
