@@ -5,9 +5,15 @@ import time
 import cv2
 from flask import Flask, Response, jsonify, render_template, request
 
+from drone_tracker.mqtt_link import TOPIC_COMMANDS
+
 
 class SharedState:
-    """Datele comune intre bucla de procesare si serverul web."""
+    """Datele comune din program.
+
+    Imaginile trec direct (HTTP). Starea, mesajele si comenzile trec prin MQTT:
+    drona le publica, statia de la sol le primeste si le pune aici.
+    """
 
     def __init__(self, max_events=200):
         self.lock = threading.Lock()
@@ -18,7 +24,8 @@ class SharedState:
                        "target": "Apasa Start", "motion": "", "drone": ""}
         self.events = []                       # mesajele din consola
         self.max_events = max_events
-        self.click = None                      # ultimul click primit din pagina
+        self.click = None                      # ultimul click primit (partea dronei)
+        self.running = False                   # starea dronei, primita prin MQTT
 
     def set_frame(self, name, frame):
         ok, buffer = cv2.imencode(".jpg", frame)
@@ -35,6 +42,10 @@ class SharedState:
         with self.lock:
             self.events.append(text)
             self.events = self.events[-self.max_events:]
+
+    def set_running(self, running):
+        with self.lock:
+            self.running = running
 
     def pop_click(self):
         with self.lock:
@@ -66,7 +77,8 @@ def generate_frames(state, name):
         time.sleep(0.05)
 
 
-def create_app(state):
+def create_app(state, link):
+    """Serverul web al statiei de la sol. link = conexiunea MQTT a statiei."""
     app = Flask(__name__)
     # Ascundem mesajele serverului pentru fiecare cerere, ca sa nu acopere consola
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
@@ -86,24 +98,21 @@ def create_app(state):
     def status():
         with state.lock:
             return jsonify(status=state.status, events=state.events,
-                           running=state.playing.is_set())
+                           running=state.running)
 
     @app.route("/click", methods=["POST"])
     def click():
         data = request.get_json()
-        with state.lock:
-            state.click = (int(data["x"]), int(data["y"]))
+        # Comanda pleaca spre drona prin brokerul MQTT
+        link.publish(TOPIC_COMMANDS, {"action": "click",
+                                      "x": int(data["x"]), "y": int(data["y"])})
         return jsonify(ok=True)
 
     @app.route("/control", methods=["POST"])
     def control():
         action = request.get_json()["action"]
-        if action == "start":
-            state.playing.set()
-        elif action == "pause":
-            state.playing.clear()
-        elif action == "restart":
-            state.request_restart()
+        if action in ("start", "pause", "restart"):
+            link.publish(TOPIC_COMMANDS, {"action": action})
         return jsonify(ok=True)
 
     return app

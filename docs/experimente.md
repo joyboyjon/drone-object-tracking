@@ -344,3 +344,17 @@ Simplificare: detectia si trackerul ruleaza pe scena completa, iar drona "vede" 
 - Drona urmareste tinta si cand aceasta alearga sau este aleasa intr-un colt al imaginii dronei: o aduce in centru fara sa ramana in urma.
 - Rularea cu Kp = 3.0 a dat o eroare medie de centrare mai mare (140 px). Cauza probabila nu este regulatorul: ultima tinta se afla in coltul scenei, iar fereastra dronei ajunsese la marginea scenei si nu se mai putea deplasa, deci tinta a ramas departe de centru indiferent de Kp. In plus, dupa cadrul 164 au fost alese alte tinte decat in rularea cu Kp = 2.0, deci rularile nu sunt direct comparabile. Am pastrat Kp = 2.0.
 - Limitare a metricii: eroarea medie de centrare include si momentele in care drona este blocata la marginea scenei.
+
+## Comunicatia MQTT
+
+Drona si statia de la sol folosesc doua conexiuni separate la brokerul Mosquitto. Imaginile trec direct (HTTP); restul datelor trec prin broker:
+
+| Topic              | Sens                | Continut                                          |
+|--------------------|---------------------|---------------------------------------------------|
+| drona/telemetrie   | drona -> statie     | FPS, obiecte, tinta, miscarea tintei, eroarea de centrare, viteza dronei |
+| drona/evenimente   | drona -> statie     | tinta noua, pierduta, regasita, abandonata, rezumat |
+| drona/stare        | drona -> statie     | drona ruleaza sau este pe pauza                    |
+| drona/comenzi      | statie -> drona     | start, pauza, reluare, alegerea tintei prin click  |
+
+- Un program separat (`experiments/mqtt_monitor.py`) se aboneaza la `drona/#` si primeste toate mesajele, fara nicio modificare in drona sau in panou.
+- Telemetria confirma explicatia pentru eroarea mare de centrare din colturile scenei: cand fereastra dronei ajunge la marginea scenei, viteza comandata de PID creste (de exemplu de la 119 la 180 px/s), dar eroarea creste si ea (de la 73 la 99 px), deoarece drona nu se mai poate deplasa.

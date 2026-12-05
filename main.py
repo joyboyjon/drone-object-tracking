@@ -12,6 +12,8 @@ from drone_tracker.drawing import (draw_tracks, draw_motion,
 from drone_tracker.motion import MotionAnalyzer
 from drone_tracker.virtual_drone import VirtualDrone
 from drone_tracker.web_server import SharedState, create_app
+from drone_tracker.mqtt_link import (MqttLink, TOPIC_TELEMETRY, TOPIC_EVENTS,
+                                     TOPIC_STATE, TOPIC_COMMANDS)
 
 VIDEO_PATH = "videos/test1-Sinjuku-Tokyo.mp4"
 MODEL_NAME = "models/yolo26n_visdrone_960.pt"
@@ -35,19 +37,51 @@ PID_KD = 0.1              # franeaza miscarea, ca drona sa nu oscileze
 MAX_SPEED = 300           # viteza maxima a dronei (px/s in scena)
 DEAD_ZONE = 8             # erori mai mici de atat sunt ignorate (px)
 
+# Comunicatia MQTT (brokerul Mosquitto)
+MQTT_HOST = "localhost"
+MQTT_PORT = 1883
 
-def run_tracking(state):
-    """Ruleaza teste unul dupa altul, la comenzile din pagina web."""
+
+# ---------- Partea dronei: trimite date si primeste comenzi prin MQTT ----------
+
+def report(link, text):
+    """Trimite un eveniment (mesaj pentru consola) catre statia de la sol."""
+    link.publish(TOPIC_EVENTS, {"text": text})
+
+
+def publish_running(state, link):
+    """Anunta statia de la sol daca drona ruleaza sau e pe pauza."""
+    link.publish(TOPIC_STATE, {"running": state.playing.is_set()}, retain=True)
+
+
+def handle_command(state, link, data):
+    """Executa o comanda primita de la statia de la sol."""
+    action = data.get("action")
+    if action == "start":
+        state.playing.set()
+    elif action == "pause":
+        state.playing.clear()
+    elif action == "restart":
+        state.request_restart()
+    elif action == "click":
+        with state.lock:
+            state.click = (int(data["x"]), int(data["y"]))
+    publish_running(state, link)
+
+
+def run_tracking(state, link):
+    """Ruleaza teste unul dupa altul, la comenzile primite prin MQTT."""
     while True:
         state.playing.wait()      # asteptam butonul Start sau Reia testul
         state.take_restart()      # stergem o eventuala cerere veche de reluare
-        finished = run_test(state)
+        finished = run_test(state, link)
         if finished:
-            state.add_event("Clip terminat. Apasa 'Reia testul' pentru o noua rulare.")
+            report(link, "Clip terminat. Apasa 'Reia testul' pentru o noua rulare.")
             state.playing.clear()
+            publish_running(state, link)
 
 
-def run_test(state):
+def run_test(state, link):
     """O rulare completa a clipului.
     Returneaza True daca clipul s-a terminat, False daca a fost intrerupt."""
     # Obiecte noi la fiecare test: clipul porneste de la inceput,
@@ -64,8 +98,8 @@ def run_test(state):
                               frame_size=VIEW_SIZE)
     motion = MotionAnalyzer(source.fps, history_size=None, speed_window=20)
     dt = 1 / source.fps        # timpul dintre doua cadre ale clipului (secunde)
-    state.add_event(f"--- Test nou | sursa: {source.width}x{source.height}, "
-                    f"{source.fps:.0f} FPS | imagine drona: {VIEW_SIZE[0]}x{VIEW_SIZE[1]} ---")
+    report(link, f"--- Test nou | sursa: {source.width}x{source.height}, "
+                 f"{source.fps:.0f} FPS | imagine drona: {VIEW_SIZE[0]}x{VIEW_SIZE[1]} ---")
 
     prev_time = time.time()
     frame_index = 0           # numarul cadrului curent
@@ -81,7 +115,7 @@ def run_test(state):
         state.playing.wait()      # pe pauza, bucla asteapta aici
         if state.take_restart():
             source.release()
-            state.add_event(f"[cadru {frame_index}] Test intrerupt pentru reluare")
+            report(link, f"[cadru {frame_index}] Test intrerupt pentru reluare")
             return False
 
         frame = source.read()
@@ -108,11 +142,11 @@ def run_test(state):
             x, y = point
             chosen = selector.select_at(x, y, view_tracks)
             if chosen is not None:
-                state.add_event(f"[cadru {frame_index}] Click la ({x}, {y}): "
-                                f"tinta aleasa manual id {chosen.track_id}")
+                report(link, f"[cadru {frame_index}] Click la ({x}, {y}): "
+                             f"tinta aleasa manual id {chosen.track_id}")
             else:
-                state.add_event(f"[cadru {frame_index}] Click la ({x}, {y}): "
-                                f"niciun obiect in apropiere")
+                report(link, f"[cadru {frame_index}] Click la ({x}, {y}): "
+                             f"niciun obiect in apropiere")
 
         target = selector.update(view_tracks)                  # coordonatele dronei
         scene_target = None
@@ -128,7 +162,7 @@ def run_test(state):
 
         # 1. Tinta veche a fost abandonata (a lipsit prea mult)
         if last_target_id is not None and selector.target_id != last_target_id:
-            state.add_event(f"[cadru {frame_index}] Tinta id {last_target_id} abandonata")
+            report(link, f"[cadru {frame_index}] Tinta id {last_target_id} abandonata")
             last_target_id = None
 
         # 2. Tinta este vizibila: este noua sau a fost regasita
@@ -136,21 +170,21 @@ def run_test(state):
             frames_with_target += 1
             if target.track_id != last_target_id:
                 targets_chosen += 1
-                state.add_event(f"[cadru {frame_index}] Tinta noua: id {target.track_id} | "
-                                f"arie {target.area} px | centru {target.center} | "
-                                f"incredere {target.confidence:.2f}")
+                report(link, f"[cadru {frame_index}] Tinta noua: id {target.track_id} | "
+                             f"arie {target.area} px | centru {target.center} | "
+                             f"incredere {target.confidence:.2f}")
             elif last_lost_frames > 0:
-                state.add_event(f"[cadru {frame_index}] Tinta id {target.track_id} "
-                                f"regasita dupa {last_lost_frames} cadre | "
-                                f"incredere {target.confidence:.2f}")
+                report(link, f"[cadru {frame_index}] Tinta id {target.track_id} "
+                             f"regasita dupa {last_lost_frames} cadre | "
+                             f"incredere {target.confidence:.2f}")
             last_target_id = target.track_id
             last_confidence = target.confidence
 
         # 3. Tinta tocmai a disparut in acest cadru
         elif selector.target_id is not None and selector.lost_frames == 1:
             target_losses += 1
-            state.add_event(f"[cadru {frame_index}] Tinta id {selector.target_id} pierduta | "
-                            f"ultima incredere {last_confidence:.2f}")
+            report(link, f"[cadru {frame_index}] Tinta id {selector.target_id} pierduta | "
+                         f"ultima incredere {last_confidence:.2f}")
 
         last_lost_frames = selector.lost_frames
 
@@ -190,7 +224,8 @@ def run_test(state):
 
         state.set_frame("drone", drone_img)
         state.set_frame("scene", scene_img)
-        state.set_status({
+        # Telemetria pleaca spre statia de la sol prin brokerul MQTT
+        link.publish(TOPIC_TELEMETRY, {
             "fps": round(fps, 1),
             "objects": len(view_tracks),
             "frame": frame_index,
@@ -200,23 +235,40 @@ def run_test(state):
         })
 
     source.release()
-    state.add_event("--- Rezumat ---")
-    state.add_event(f"Cadre procesate: {frame_index}")
-    state.add_event(f"Tinte alese: {targets_chosen}")
-    state.add_event(f"Pierderi ale tintei: {target_losses}")
+    report(link, "--- Rezumat ---")
+    report(link, f"Cadre procesate: {frame_index}")
+    report(link, f"Tinte alese: {targets_chosen}")
+    report(link, f"Pierderi ale tintei: {target_losses}")
     if frame_index > 0:
         percent = 100 * frames_with_target / frame_index
-        state.add_event(f"Cadre cu tinta vizibila: {frames_with_target} ({percent:.0f}%)")
+        report(link, f"Cadre cu tinta vizibila: {frames_with_target} ({percent:.0f}%)")
     if frames_with_target > 0:
-        state.add_event(f"Eroare medie de centrare: {error_sum / frames_with_target:.0f} px")
+        report(link, f"Eroare medie de centrare: {error_sum / frames_with_target:.0f} px")
     return True
 
 
 if __name__ == "__main__":
     state = SharedState()
-    worker = threading.Thread(target=run_tracking, args=(state,), daemon=True)
-    worker.start()
 
-    app = create_app(state)
+    # Doua conexiuni separate la broker, ca doua dispozitive diferite:
+    # "drona" (procesarea) si "statia de la sol" (panoul web)
+    drone_link = MqttLink("drona", MQTT_HOST, MQTT_PORT)
+    ground_link = MqttLink("statie-sol", MQTT_HOST, MQTT_PORT)
+
+    # Drona asculta comenzile
+    drone_link.subscribe(TOPIC_COMMANDS,
+                         lambda data: handle_command(state, drone_link, data))
+
+    # Statia de la sol asculta telemetria, evenimentele si starea dronei
+    ground_link.subscribe(TOPIC_TELEMETRY, state.set_status)
+    ground_link.subscribe(TOPIC_EVENTS, lambda data: state.add_event(data["text"]))
+    ground_link.subscribe(TOPIC_STATE, lambda data: state.set_running(data["running"]))
+
+    worker = threading.Thread(target=run_tracking, args=(state, drone_link),
+                              daemon=True)
+    worker.start()
+    publish_running(state, drone_link)
+
+    app = create_app(state, ground_link)
     print("Deschide in browser: http://127.0.0.1:5000")
     app.run(host="127.0.0.1", port=5000, threaded=True)
