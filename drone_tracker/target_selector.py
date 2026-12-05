@@ -17,6 +17,7 @@ class TargetSelector:
         self.target_id = None
         self.lost_frames = 0
         self.last_track = None                   # ultima pozitie cunoscuta a tintei
+        self.ignored_ids = set()                 # tinte eliberate de operator
 
     def _near_edge(self, track):
         """True daca chenarul obiectului atinge zona de langa marginea imaginii."""
@@ -31,6 +32,7 @@ class TargetSelector:
         """True daca obiectul poate fi ales automat ca tinta."""
         return (track.class_id in self.target_classes
                 and track.confidence >= self.min_confidence
+                and track.track_id not in self.ignored_ids
                 and not self._near_edge(track))
 
     def update(self, tracks):
@@ -88,7 +90,20 @@ class TargetSelector:
             if chosen is None or distance(chosen) > max_distance:
                 return None
 
+        # Operatorul poate alege si o tinta eliberata anterior
+        self.ignored_ids.discard(chosen.track_id)
         self.target_id = chosen.track_id
         self.lost_frames = 0
         self.last_track = chosen
         return chosen
+
+    def release(self):
+        """Operatorul elibereaza tinta: nu va mai fi aleasa automat.
+        Returneaza ID-ul tintei eliberate (sau None)."""
+        released = self.target_id
+        if released is not None:
+            self.ignored_ids.add(released)
+        self.target_id = None
+        self.lost_frames = 0
+        self.last_track = None
+        return released

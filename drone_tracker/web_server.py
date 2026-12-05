@@ -26,6 +26,7 @@ class SharedState:
         self.max_events = max_events
         self.click = None                      # ultimul click primit (partea dronei)
         self.running = False                   # starea dronei, primita prin MQTT
+        self.drone_commands = []               # comenzi de zbor (partea dronei)
 
     def set_frame(self, name, frame):
         ok, buffer = cv2.imencode(".jpg", frame)
@@ -46,6 +47,17 @@ class SharedState:
     def set_running(self, running):
         with self.lock:
             self.running = running
+
+    def push_drone_command(self, command):
+        with self.lock:
+            self.drone_commands.append(command)
+
+    def pop_drone_commands(self):
+        """Returneaza comenzile de zbor primite (si le sterge)."""
+        with self.lock:
+            commands = self.drone_commands
+            self.drone_commands = []
+            return commands
 
     def pop_click(self):
         with self.lock:
@@ -110,9 +122,12 @@ def create_app(state, link):
 
     @app.route("/control", methods=["POST"])
     def control():
-        action = request.get_json()["action"]
-        if action in ("start", "pause", "restart"):
-            link.publish(TOPIC_COMMANDS, {"action": action})
+        data = request.get_json()
+        # Comenzile acceptate: test (start, pauza, reluare) si zbor
+        # (mod AUTO/MANUAL, miscare manuala, zoom, eliberarea tintei)
+        if data.get("action") in ("start", "pause", "restart",
+                                  "mode", "move", "zoom", "release"):
+            link.publish(TOPIC_COMMANDS, data)
         return jsonify(ok=True)
 
     return app

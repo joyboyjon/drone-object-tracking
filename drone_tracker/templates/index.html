@@ -6,8 +6,12 @@
   <style>
     body { font-family: Arial, sans-serif; background: #1e1e1e; color: #ddd; margin: 20px; }
     h1 { font-size: 20px; margin: 0 0 10px; }
-    #controls { margin-bottom: 10px; }
+    #controls, #flight { margin-bottom: 10px; }
     button { padding: 6px 14px; margin-right: 6px; cursor: pointer; }
+    .label { color: #aaa; margin-right: 6px; }
+    .gap { display: inline-block; width: 18px; }
+    button.active { background: #2e7d32; color: #fff; border: 1px solid #66bb6a; }
+    #help { color: #888; font-size: 12px; margin: -4px 0 10px; }
     #status { margin-bottom: 10px; color: #8f8; }
     .views { display: flex; gap: 12px; align-items: flex-start; }
     .view { flex: 1; min-width: 0; }
@@ -26,6 +30,23 @@
     <button onclick="sendControl('pause')">Pauza</button>
     <button onclick="sendControl('restart')">Reia testul</button>
   </div>
+  <div id="flight">
+    <span class="label">Zbor:</span>
+    <button id="btn-auto" onclick="sendControl('mode', {value: 'auto'})">AUTO</button>
+    <button id="btn-manual" onclick="sendControl('mode', {value: 'manual'})">MANUAL</button>
+    <span class="gap"></span>
+    <button onclick="move(-1, 0)">&larr;</button>
+    <button onclick="move(0, -1)">&uarr;</button>
+    <button onclick="move(0, 1)">&darr;</button>
+    <button onclick="move(1, 0)">&rarr;</button>
+    <span class="gap"></span>
+    <button onclick="sendControl('zoom', {value: 1})">Zoom + (coboara)</button>
+    <button onclick="sendControl('zoom', {value: -1})">Zoom - (urca)</button>
+    <span class="gap"></span>
+    <button onclick="sendControl('release')">Elibereaza tinta</button>
+  </div>
+  <div id="help">Taste: sageti = miscare (trece in MANUAL) | + / - = zoom |
+    A = AUTO | M = MANUAL | E = elibereaza tinta</div>
   <div id="status">Se incarca...</div>
   <div class="views">
     <div class="view">
@@ -44,14 +65,46 @@
     const statusBox = document.getElementById("status");
     const consoleBox = document.getElementById("console");
 
-    // Butoanele de test: trimit comanda la server
-    function sendControl(action) {
+    // Butoanele: trimit comanda la server (care o publica pe MQTT)
+    function sendControl(action, extra = {}) {
       fetch("/control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: action }),
+        body: JSON.stringify({ action: action, ...extra }),
       });
     }
+
+    function move(dx, dy) {
+      sendControl("move", { dx: dx, dy: dy });
+    }
+
+    // Tastatura: sagetile misca drona; tinute apasat, trimit cel mult
+    // o comanda la 100 ms (altfel drona ar sari prea repede)
+    let lastMove = 0;
+    const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0],
+                     ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    document.addEventListener("keydown", (event) => {
+      if (event.key in arrows) {
+        event.preventDefault();             // sagetile nu mai deruleaza pagina
+        const now = Date.now();
+        if (now - lastMove < 100) return;
+        lastMove = now;
+        const [dx, dy] = arrows[event.key];
+        move(dx, dy);
+      } else if (event.repeat) {
+        return;                             // celelalte taste: o comanda per apasare
+      } else if (event.key === "+" || event.key === "=") {
+        sendControl("zoom", { value: 1 });
+      } else if (event.key === "-") {
+        sendControl("zoom", { value: -1 });
+      } else if (event.key === "a" || event.key === "A") {
+        sendControl("mode", { value: "auto" });
+      } else if (event.key === "m" || event.key === "M") {
+        sendControl("mode", { value: "manual" });
+      } else if (event.key === "e" || event.key === "E") {
+        sendControl("release");
+      }
+    });
 
     // Click pe imaginea dronei: transformam pozitia din pagina in pixeli ai imaginii
     drone.addEventListener("click", (event) => {
@@ -72,6 +125,9 @@
         const data = await response.json();
         const s = data.status;
         const mode = data.running ? "RULEAZA" : "PAUZA";
+        // Butonul modului de zbor activ apare evidentiat
+        document.getElementById("btn-auto").classList.toggle("active", s.mode === "auto");
+        document.getElementById("btn-manual").classList.toggle("active", s.mode === "manual");
         statusBox.textContent =
           `[${mode}] FPS: ${s.fps} | Obiecte: ${s.objects} | Cadru: ${s.frame} | ` +
           `${s.target} ${s.motion} ${s.drone}`;

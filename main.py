@@ -66,6 +66,9 @@ def handle_command(state, link, data):
     elif action == "click":
         with state.lock:
             state.click = (int(data["x"]), int(data["y"]))
+    elif action in ("mode", "move", "zoom", "release"):
+        # Comenzile de zbor sunt executate in bucla de procesare, la cadrul urmator
+        state.push_drone_command(data)
     publish_running(state, link)
 
 
@@ -110,6 +113,8 @@ def run_test(state, link):
     last_confidence = 0.0     # increderea tintei in ultimul cadru in care a fost vazuta
     target_losses = 0         # de cate ori a fost pierduta tinta
     error_sum = 0.0           # suma distantelor tinta-centru (pentru eroarea medie)
+    error_frames = 0          # in cate cadre a fost masurata eroarea (mod AUTO)
+    flight_mode = "auto"      # "auto" = drona urmareste tinta; "manual" = operatorul
 
     while True:
         state.playing.wait()      # pe pauza, bucla asteapta aici
@@ -134,7 +139,33 @@ def run_test(state, link):
             verbose=False,
         )
         scene_tracks = extract_tracks(results[0])
+
+        # Comenzi de zbor primite de la statia de la sol (prin MQTT)
+        for cmd in state.pop_drone_commands():
+            action = cmd["action"]
+            if action == "mode":
+                flight_mode = "manual" if cmd.get("value") == "manual" else "auto"
+                report(link, f"[cadru {frame_index}] Mod de zbor: {flight_mode.upper()}")
+            elif action == "move":
+                if flight_mode == "auto":
+                    # Operatorul preia controlul: trecem automat in modul manual
+                    flight_mode = "manual"
+                    report(link, f"[cadru {frame_index}] Mod de zbor: MANUAL")
+                drone.move(int(cmd.get("dx", 0)), int(cmd.get("dy", 0)))
+            elif action == "zoom":
+                zoom = drone.change_zoom(int(cmd.get("value", 0)))
+                report(link, f"[cadru {frame_index}] Zoom: {zoom:.2f}x")
+            elif action == "release":
+                released = selector.release()
+                if released is not None:
+                    report(link, f"[cadru {frame_index}] Tinta id {released} "
+                                 f"eliberata de operator")
+                    last_target_id = None
+
+        # Ce vede drona in acest cadru (pozitia de dinainte de miscare)
         view_tracks = drone.visible_tracks(scene_tracks)
+        drone_img = drone.view(frame)
+        offset, window_size, zoom = drone.offset, drone.window_size, drone.zoom
 
         # Alegere manuala: click primit din pagina web (pe imaginea dronei)
         point = state.pop_click()
@@ -153,12 +184,6 @@ def run_test(state, link):
         if target is not None:
             scene_target = next(t for t in scene_tracks if t.track_id == target.track_id)
         motion.update(scene_tracks, scene_target, frame_index)
-
-        # Pozitia dronei, inainte de miscare (pentru desenare)
-        offset = drone.offset
-        error = drone.update(target, dt)                       # PID: misca drona
-        if error is not None:
-            error_sum += math.hypot(*error)
 
         # 1. Tinta veche a fost abandonata (a lipsit prea mult)
         if last_target_id is not None and selector.target_id != last_target_id:
@@ -188,22 +213,33 @@ def run_test(state, link):
 
         last_lost_frames = selector.lost_frames
 
-        # Imaginea dronei: decupajul ferestrei, cu obiectele vizibile si crucea
-        x0, y0 = offset
-        drone_img = frame[y0:y0 + VIEW_SIZE[1], x0:x0 + VIEW_SIZE[0]].copy()
+        # Imaginea dronei: obiectele vizibile, traseul tintei si crucea din centru
+        velocity = motion.velocity()
         draw_tracks(drone_img, view_tracks, target)
         if target is not None:
-            trajectory = [(px - x0, py - y0) for px, py in motion.trajectory()]
-            draw_motion(drone_img, trajectory, target.center, motion.velocity())
+            trajectory = [drone.to_view(p) for p in motion.trajectory()]
+            view_velocity = None if velocity is None else (velocity[0] * zoom,
+                                                           velocity[1] * zoom)
+            draw_motion(drone_img, trajectory, target.center, view_velocity)
         draw_crosshair(drone_img)
 
         # Scena completa: toate obiectele, traseul si zona vazuta de drona
         scene_img = frame.copy()
         draw_tracks(scene_img, scene_tracks, scene_target)
         if scene_target is not None:
-            draw_motion(scene_img, motion.trajectory(), scene_target.center,
-                        motion.velocity())
-        draw_view_box(scene_img, offset, VIEW_SIZE)
+            draw_motion(scene_img, motion.trajectory(), scene_target.center, velocity)
+        draw_view_box(scene_img, offset, window_size,
+                      f"DRONA {flight_mode.upper()} {zoom:.2f}x")
+
+        # Miscarea dronei: automat (PID) sau la comenzile operatorului
+        error = None
+        if flight_mode == "auto":
+            error = drone.update(target, dt)
+            if error is not None:
+                error_sum += math.hypot(*error)
+                error_frames += 1
+        else:
+            drone.hold()
 
         now = time.time()
         fps = 1 / (now - prev_time)
@@ -216,11 +252,14 @@ def run_test(state, link):
         else:
             status = "Caut tinta..."
 
+        mode_text = f"| Drona {flight_mode.upper()} {zoom:.2f}x"
         if error is not None:
-            drone_text = (f"| Drona: eroare centrare {math.hypot(*error):.0f} px, "
+            drone_text = (f"{mode_text}: eroare centrare {math.hypot(*error):.0f} px, "
                           f"viteza ({drone.vx:.0f}, {drone.vy:.0f}) px/s")
+        elif flight_mode == "manual":
+            drone_text = f"{mode_text}: controlata de operator"
         else:
-            drone_text = "| Drona: pe loc"
+            drone_text = f"{mode_text}: pe loc"
 
         state.set_frame("drone", drone_img)
         state.set_frame("scene", scene_img)
@@ -232,6 +271,8 @@ def run_test(state, link):
             "target": status,
             "motion": motion.describe() if target is not None else "",
             "drone": drone_text,
+            "mode": flight_mode,
+            "zoom": zoom,
         })
 
     source.release()
@@ -242,8 +283,8 @@ def run_test(state, link):
     if frame_index > 0:
         percent = 100 * frames_with_target / frame_index
         report(link, f"Cadre cu tinta vizibila: {frames_with_target} ({percent:.0f}%)")
-    if frames_with_target > 0:
-        report(link, f"Eroare medie de centrare: {error_sum / frames_with_target:.0f} px")
+    if error_frames > 0:
+        report(link, f"Eroare medie de centrare (mod AUTO): {error_sum / error_frames:.0f} px")
     return True
 
 

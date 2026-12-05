@@ -44,10 +44,10 @@ def draw_crosshair(frame, size=20):
     cv2.circle(frame, (cx, cy), 4, CROSS_COLOR, 1)
 
 
-def draw_view_box(frame, offset, size):
+def draw_view_box(frame, offset, size, label="DRONA"):
     """Dreptunghi pe scena: zona pe care o vede drona."""
     x0, y0 = offset
     w, h = size
     cv2.rectangle(frame, (x0, y0), (x0 + w, y0 + h), VIEW_COLOR, 2)
-    cv2.putText(frame, "DRONA", (x0 + 6, y0 + 22),
+    cv2.putText(frame, label, (x0 + 6, y0 + 22),
                 cv2.FONT_HERSHEY_SIMPLEX, 0.6, VIEW_COLOR, 2)
