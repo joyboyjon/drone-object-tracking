@@ -26,6 +26,7 @@ class SharedState:
         self.max_events = max_events
         self.click = None                      # ultimul click primit (partea dronei)
         self.running = False                   # starea dronei, primita prin MQTT
+        self.last_telemetry = 0.0              # cand a sosit ultima telemetrie
         self.drone_commands = []               # comenzi de zbor (partea dronei)
 
     def set_frame(self, name, frame):
@@ -37,6 +38,7 @@ class SharedState:
     def set_status(self, status):
         with self.lock:
             self.status = status
+            self.last_telemetry = time.time()
 
     def add_event(self, text):
         print(text)
@@ -89,15 +91,17 @@ def generate_frames(state, name):
         time.sleep(0.05)
 
 
-def create_app(state, link):
-    """Serverul web al statiei de la sol. link = conexiunea MQTT a statiei."""
+def create_app(state, link, mode="test"):
+    """Serverul web al statiei de la sol.
+    link = conexiunea MQTT a statiei; mode = "test" sau "misiune"."""
     app = Flask(__name__)
     # Ascundem mesajele serverului pentru fiecare cerere, ca sa nu acopere consola
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
 
     @app.route("/")
     def index():
-        return render_template("index.html")
+        page = "misiune.html" if mode == "misiune" else "index.html"
+        return render_template(page)
 
     @app.route("/video/<name>")
     def video(name):
@@ -110,7 +114,10 @@ def create_app(state, link):
     def status():
         with state.lock:
             return jsonify(status=state.status, events=state.events,
-                           running=state.running)
+                           running=state.running,
+                           # starea legaturii: conexiunea MQTT si vechimea datelor
+                           mqtt_connected=link.client.is_connected(),
+                           data_age=round(time.time() - state.last_telemetry, 1))
 
     @app.route("/click", methods=["POST"])
     def click():

@@ -37,6 +37,12 @@ PID_KD = 0.1              # franeaza miscarea, ca drona sa nu oscileze
 MAX_SPEED = 300           # viteza maxima a dronei (px/s in scena)
 DEAD_ZONE = 8             # erori mai mici de atat sunt ignorate (px)
 
+# Modul de rulare:
+#   "test"    = fiecare cadru este procesat; pauza si reluare (rezultate repetabile)
+#   "misiune" = imagine in timp real, ca de la o camera reala: cadrele pe care
+#               procesarea nu le poate prinde sunt sarite; fara pauza si reluare
+MODE = "misiune"
+
 # Comunicatia MQTT (brokerul Mosquitto)
 MQTT_HOST = "localhost"
 MQTT_PORT = 1883
@@ -59,6 +65,10 @@ def handle_command(state, link, data):
     action = data.get("action")
     if action == "start":
         state.playing.set()
+    elif action in ("pause", "restart") and MODE == "misiune":
+        # In misiune timpul nu poate fi oprit sau dat inapoi
+        report(link, f"[{time.strftime('%H:%M:%S')}] Comanda '{action}' "
+                     f"nu este disponibila in modul misiune")
     elif action == "pause":
         state.playing.clear()
     elif action == "restart":
@@ -79,7 +89,10 @@ def run_tracking(state, link):
         state.take_restart()      # stergem o eventuala cerere veche de reluare
         finished = run_test(state, link)
         if finished:
-            report(link, "Clip terminat. Apasa 'Reia testul' pentru o noua rulare.")
+            if MODE == "misiune":
+                report(link, "Misiune incheiata. Apasa 'Start misiune' pentru o misiune noua.")
+            else:
+                report(link, "Clip terminat. Apasa 'Reia testul' pentru o noua rulare.")
             state.playing.clear()
             publish_running(state, link)
 
@@ -100,8 +113,11 @@ def run_test(state, link):
                               edge_lost_frames=EDGE_LOST_FRAMES,
                               frame_size=VIEW_SIZE)
     motion = MotionAnalyzer(source.fps, history_size=None, speed_window=20)
-    dt = 1 / source.fps        # timpul dintre doua cadre ale clipului (secunde)
-    report(link, f"--- Test nou | sursa: {source.width}x{source.height}, "
+    # Stergem comenzile si click-urile ramase din rularea anterioara
+    state.pop_drone_commands()
+    state.pop_click()
+    title = "Misiune noua" if MODE == "misiune" else "Test nou"
+    report(link, f"--- {title} | sursa: {source.width}x{source.height}, "
                  f"{source.fps:.0f} FPS | imagine drona: {VIEW_SIZE[0]}x{VIEW_SIZE[1]} ---")
 
     prev_time = time.time()
@@ -115,18 +131,47 @@ def run_test(state, link):
     error_sum = 0.0           # suma distantelor tinta-centru (pentru eroarea medie)
     error_frames = 0          # in cate cadre a fost masurata eroarea (mod AUTO)
     flight_mode = "auto"      # "auto" = drona urmareste tinta; "manual" = operatorul
+    processed_frames = 0      # cate cadre au fost procesate (in misiune, unele sunt sarite)
+    frames_skipped = 0        # cadre sarite in modul misiune
+    prev_frame_index = 0      # ultimul cadru procesat (pentru timpul dintre cadre)
+    target_since = None       # cadrul de la care este urmarita tinta curenta
+    mission_start = time.time()
+
+    def prefix():
+        """Inceputul mesajelor: ora reala in misiune, numarul cadrului in test."""
+        if MODE == "misiune":
+            return f"[{time.strftime('%H:%M:%S')}]"
+        return f"[cadru {frame_index}]"
 
     while True:
         state.playing.wait()      # pe pauza, bucla asteapta aici
         if state.take_restart():
             source.release()
-            report(link, f"[cadru {frame_index}] Test intrerupt pentru reluare")
+            report(link, f"{prefix()} Test intrerupt pentru reluare")
             return False
+
+        if MODE == "misiune":
+            # Timp real: cadrul care ar trebui afisat acum, dupa timpul scurs.
+            # Cadrele ramase in urma sunt sarite (citite, dar neprocesate).
+            due = int((time.time() - mission_start) * source.fps) + 1
+            ended = False
+            while frame_index + 1 < due:
+                if not source.capture.grab():
+                    ended = True
+                    break
+                frame_index += 1
+                frames_skipped += 1
+            if ended:
+                break
 
         frame = source.read()
         if frame is None:
             break
         frame_index += 1
+        processed_frames += 1
+        # Timpul (in clip) scurs de la cadrul procesat anterior
+        dt = (frame_index - prev_frame_index) / source.fps
+        prev_frame_index = frame_index
 
         # Detectia si urmarirea ruleaza pe scena (coordonate fixe pentru tracker);
         # drona "vede" doar obiectele din fereastra ei
@@ -145,20 +190,22 @@ def run_test(state, link):
             action = cmd["action"]
             if action == "mode":
                 flight_mode = "manual" if cmd.get("value") == "manual" else "auto"
-                report(link, f"[cadru {frame_index}] Mod de zbor: {flight_mode.upper()}")
+                report(link, f"{prefix()} Mod de zbor: {flight_mode.upper()}")
             elif action == "move":
                 if flight_mode == "auto":
                     # Operatorul preia controlul: trecem automat in modul manual
                     flight_mode = "manual"
-                    report(link, f"[cadru {frame_index}] Mod de zbor: MANUAL")
+                    report(link, f"{prefix()} Mod de zbor: MANUAL")
                 drone.move(int(cmd.get("dx", 0)), int(cmd.get("dy", 0)))
             elif action == "zoom":
+                old_zoom = drone.zoom
                 zoom = drone.change_zoom(int(cmd.get("value", 0)))
-                report(link, f"[cadru {frame_index}] Zoom: {zoom:.2f}x")
+                if zoom != old_zoom:                 # doar daca zoom-ul s-a schimbat
+                    report(link, f"{prefix()} Zoom: {zoom:.2f}x")
             elif action == "release":
                 released = selector.release()
                 if released is not None:
-                    report(link, f"[cadru {frame_index}] Tinta id {released} "
+                    report(link, f"{prefix()} Tinta id {released} "
                                  f"eliberata de operator")
                     last_target_id = None
 
@@ -173,10 +220,10 @@ def run_test(state, link):
             x, y = point
             chosen = selector.select_at(x, y, view_tracks)
             if chosen is not None:
-                report(link, f"[cadru {frame_index}] Click la ({x}, {y}): "
+                report(link, f"{prefix()} Click la ({x}, {y}): "
                              f"tinta aleasa manual id {chosen.track_id}")
             else:
-                report(link, f"[cadru {frame_index}] Click la ({x}, {y}): "
+                report(link, f"{prefix()} Click la ({x}, {y}): "
                              f"niciun obiect in apropiere")
 
         target = selector.update(view_tracks)                  # coordonatele dronei
@@ -187,7 +234,7 @@ def run_test(state, link):
 
         # 1. Tinta veche a fost abandonata (a lipsit prea mult)
         if last_target_id is not None and selector.target_id != last_target_id:
-            report(link, f"[cadru {frame_index}] Tinta id {last_target_id} abandonata")
+            report(link, f"{prefix()} Tinta id {last_target_id} abandonata")
             last_target_id = None
 
         # 2. Tinta este vizibila: este noua sau a fost regasita
@@ -195,11 +242,12 @@ def run_test(state, link):
             frames_with_target += 1
             if target.track_id != last_target_id:
                 targets_chosen += 1
-                report(link, f"[cadru {frame_index}] Tinta noua: id {target.track_id} | "
+                target_since = frame_index
+                report(link, f"{prefix()} Tinta noua: id {target.track_id} | "
                              f"arie {target.area} px | centru {target.center} | "
                              f"incredere {target.confidence:.2f}")
             elif last_lost_frames > 0:
-                report(link, f"[cadru {frame_index}] Tinta id {target.track_id} "
+                report(link, f"{prefix()} Tinta id {target.track_id} "
                              f"regasita dupa {last_lost_frames} cadre | "
                              f"incredere {target.confidence:.2f}")
             last_target_id = target.track_id
@@ -208,7 +256,7 @@ def run_test(state, link):
         # 3. Tinta tocmai a disparut in acest cadru
         elif selector.target_id is not None and selector.lost_frames == 1:
             target_losses += 1
-            report(link, f"[cadru {frame_index}] Tinta id {selector.target_id} pierduta | "
+            report(link, f"{prefix()} Tinta id {selector.target_id} pierduta | "
                          f"ultima incredere {last_confidence:.2f}")
 
         last_lost_frames = selector.lost_frames
@@ -252,6 +300,10 @@ def run_test(state, link):
         else:
             status = "Caut tinta..."
 
+        tracked_s = 0.0
+        if target is not None and target_since is not None:
+            tracked_s = (frame_index - target_since) / source.fps
+
         mode_text = f"| Drona {flight_mode.upper()} {zoom:.2f}x"
         if error is not None:
             drone_text = (f"{mode_text}: eroare centrare {math.hypot(*error):.0f} px, "
@@ -273,15 +325,30 @@ def run_test(state, link):
             "drone": drone_text,
             "mode": flight_mode,
             "zoom": zoom,
+            # Campuri separate, pentru panoul de misiune
+            "target_id": target.track_id if target is not None else None,
+            "target_conf": round(target.confidence, 2) if target is not None else None,
+            "target_lost": target is None and selector.target_id is not None,
+            "lost_frames": selector.lost_frames,
+            "tracked_s": round(tracked_s, 1),
+            "error_px": round(math.hypot(*error)) if error is not None else None,
+            "mission_s": round(time.time() - mission_start, 1),
+            "skipped": frames_skipped,
+            "run_mode": MODE,
         })
 
     source.release()
     report(link, "--- Rezumat ---")
-    report(link, f"Cadre procesate: {frame_index}")
+    if MODE == "misiune":
+        report(link, f"Durata misiunii: {time.time() - mission_start:.0f} s")
+        report(link, f"Cadre procesate: {processed_frames} din {frame_index} "
+                     f"({frames_skipped} sarite pentru timp real)")
+    else:
+        report(link, f"Cadre procesate: {processed_frames}")
     report(link, f"Tinte alese: {targets_chosen}")
     report(link, f"Pierderi ale tintei: {target_losses}")
-    if frame_index > 0:
-        percent = 100 * frames_with_target / frame_index
+    if processed_frames > 0:
+        percent = 100 * frames_with_target / processed_frames
         report(link, f"Cadre cu tinta vizibila: {frames_with_target} ({percent:.0f}%)")
     if error_frames > 0:
         report(link, f"Eroare medie de centrare (mod AUTO): {error_sum / error_frames:.0f} px")
@@ -310,6 +377,6 @@ if __name__ == "__main__":
     worker.start()
     publish_running(state, drone_link)
 
-    app = create_app(state, ground_link)
+    app = create_app(state, ground_link, MODE)
     print("Deschide in browser: http://127.0.0.1:5000")
     app.run(host="127.0.0.1", port=5000, threaded=True)

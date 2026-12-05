@@ -358,3 +358,29 @@ Drona si statia de la sol folosesc doua conexiuni separate la brokerul Mosquitto
 
 - Un program separat (`experiments/mqtt_monitor.py`) se aboneaza la `drona/#` si primeste toate mesajele, fara nicio modificare in drona sau in panou.
 - Telemetria confirma explicatia pentru eroarea mare de centrare din colturile scenei: cand fereastra dronei ajunge la marginea scenei, viteza comandata de PID creste (de exemplu de la 119 la 180 px/s), dar eroarea creste si ea (de la 73 la 99 px), deoarece drona nu se mai poate deplasa.
+- Comenzile operatorului (pauza, start, reluare, click) pleaca de la statia de la sol pe `drona/comenzi`, iar drona confirma imediat noua stare pe `drona/stare`.
+- Exemplu de urmarire dupa alegerea prin click (tinta 412): eroarea de centrare scade in aproximativ 1.5 secunde de la 120 px la 41, 11 si 3 px, apoi drona se opreste.
+
+## Controlul operatorului
+
+Moduri de zbor: AUTO (drona urmareste tinta prin PID) si MANUAL (operatorul misca drona cu butoane sau sagetile tastaturii). Alte comenzi: zoom intre 0.6x si 2x (drona "urca" sau "coboara") si eliberarea tintei. Toate comenzile circula pe topicul `drona/comenzi`.
+
+- La prima comanda de miscare, drona trece automat in modul MANUAL: operatorul preia controlul.
+- Dupa eliberarea tintei, sistemul alege imediat o alta tinta si nu o mai alege automat pe cea eliberata.
+- La zoom mare, tinta se poate pierde imediat: fereastra se micsoreaza in jurul centrului dronei, iar daca tinta nu era in centru (de exemplu in modul MANUAL), ramane in afara imaginii. In modul AUTO tinta este tinuta in centru, deci zoom-ul o pastreaza.
+- Un pas de 20 px pe apasare s-a dovedit prea mare pentru un control fin; pasul a fost redus la 10 px.
+- Zoom-ul a fost limitat la intervalul 1x-2x: 1x corespunde inaltimii maxime de zbor a dronei, deci operatorul poate doar sa se apropie de tinta (zoom pana la 2x), nu sa vada mai mult decat imaginea de la inaltimea maxima.
+
+## Modul misiune (timp real)
+
+In modul misiune, clipul este redat in timp real, ca imaginea unei camere: cadrele pe care procesarea nu le poate prinde sunt sarite. Nu exista pauza sau reluare.
+
+| Rulare     | Durata | Cadre procesate      | Tinte alese | Pierderi | Cadre cu tinta vizibila |
+|------------|-------:|---------------------:|------------:|---------:|------------------------:|
+| Misiunea 1 |   21 s | 239 din 628 (389 sarite) |       5 |        5 |               114 (48%) |
+| Misiunea 2 |   21 s | 243 din 628 (385 sarite) |       3 |        4 |               156 (64%) |
+
+- Laptopul proceseaza aproximativ 11-12 cadre pe secunda, iar clipul are 30, deci aproximativ 60% din cadre sunt sarite.
+- Tinta este pierduta mai des decat in modul test: intre doua cadre procesate trec 2-3 cadre din clip, persoanele se deplaseaza mai mult, iar trackerul (care leaga obiectele dupa suprapunerea chenarelor) le recunoaste mai greu. Modul test arata comportamentul ideal, modul misiune pe cel realist pentru hardware-ul folosit.
+- La prima misiune, prima detectie a durat aproximativ 2.3 secunde (incalzirea modelului). Deoarece ceasul misiunii pornise deja, primele aproximativ 3 secunde din clip au fost sarite si tinta a fost pierduta imediat.
+- Comenzile date intre doua misiuni sunt sterse la pornirea misiunii urmatoare, care incepe mereu in modul AUTO.
