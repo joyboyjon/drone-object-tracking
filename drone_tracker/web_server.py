@@ -13,18 +13,18 @@ class SharedState:
         self.lock = threading.Lock()
         self.playing = threading.Event()       # setat = clipul ruleaza, sters = pauza
         self.restart_requested = False         # s-a apasat "Reia testul"
-        self.frame_jpeg = None                 # ultima imagine, codificata JPEG
+        self.frames = {"drone": None, "scene": None}   # ultimele imagini, JPEG
         self.status = {"fps": 0, "objects": 0, "frame": 0,
-                       "target": "Apasa Start", "motion": ""}
+                       "target": "Apasa Start", "motion": "", "drone": ""}
         self.events = []                       # mesajele din consola
         self.max_events = max_events
         self.click = None                      # ultimul click primit din pagina
 
-    def set_frame(self, frame):
+    def set_frame(self, name, frame):
         ok, buffer = cv2.imencode(".jpg", frame)
         if ok:
             with self.lock:
-                self.frame_jpeg = buffer.tobytes()
+                self.frames[name] = buffer.tobytes()
 
     def set_status(self, status):
         with self.lock:
@@ -52,14 +52,14 @@ class SharedState:
         with self.lock:
             requested = self.restart_requested
             self.restart_requested = False
-            return requested    
+            return requested
 
 
-def generate_frames(state):
-    """Trimite continuu ultima imagine catre browser (format MJPEG)."""
+def generate_frames(state, name):
+    """Trimite continuu ultima imagine cu numele dat (format MJPEG)."""
     while True:
         with state.lock:
-            jpeg = state.frame_jpeg
+            jpeg = state.frames[name]
         if jpeg is not None:
             yield (b"--frame\r\n"
                    b"Content-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
@@ -75,9 +75,11 @@ def create_app(state):
     def index():
         return render_template("index.html")
 
-    @app.route("/video")
-    def video():
-        return Response(generate_frames(state),
+    @app.route("/video/<name>")
+    def video(name):
+        if name not in state.frames:
+            return "Flux necunoscut", 404
+        return Response(generate_frames(state, name),
                         mimetype="multipart/x-mixed-replace; boundary=frame")
 
     @app.route("/status")

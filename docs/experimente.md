@@ -275,3 +275,72 @@ Script: `experiments/compare_models.py`. Ruleaza trei modele pe acelasi clip si 
 
 - Diferenta dintre al doilea si al treilea model este doar antrenarea: acelasi model, inainte si dupa antrenarea pe VisDrone.
 - Fara antrenare, yolo26n este putin mai slab decat yolo11n pe acest clip; dupa antrenare, detecteaza de aproximativ 7 ori mai multe persoane sigure decat inainte.
+
+## Efectul modelului nou asupra urmaririi (alegere automata, fara click-uri)
+
+Acelasi cod, aceeasi configuratie a trackerului, alegere automata (persoana cea mai mare), fara interventie manuala.
+
+| Indicator                        | yolo11n COCO, 1280 | yolo26n VisDrone rafinat, 960 |
+|----------------------------------|-------------------:|------------------------------:|
+| Tinte alese                      |                  3 |                             4 |
+| Pierderi ale tintei              |                 11 |                             4 |
+| Cadre cu tinta vizibila          |          417 (66%) |                     446 (71%) |
+| Increderea la alegerea tintei    |          0.36-0.65 |                     0.74-0.84 |
+| Prima tinta, urmarire continua   |           9 cadre  |                    199 cadre  |
+
+- Pierderile tintei au scazut de aproape 3 ori. Cu modelul vechi, tinta era pierduta la fiecare 7-8 cadre din cauza increderii mici; cu modelul nou este urmarita continuu zeci sau sute de cadre.
+- Aproape toate pierderile ramase apar cand persoana iese din cadru (ultima incredere 0.11, centrul tintei la marginea de jos a imaginii). Regula "cea mai mare persoana" alege persoane aflate la marginea de jos, care parasesc imaginea in scurt timp.
+- Procentul de cadre cu tinta vizibila creste mai putin (66% -> 71%), deoarece dupa fiecare iesire din cadru sistemul asteapta 60 de cadre inainte de a alege o tinta noua (aproximativ 180 de cadre in total).
+
+### Problema observata la alegerea prin click
+
+- La alegerea prin click a unor persoane mici, aflate in mijlocul imaginii, tinta este declarata pierduta desi persoana ramane detectata (chenarul nu dispare): trackerul ii atribuie un ID nou, iar traseul porneste de la zero.
+- Cauza probabila: chenarele foarte mici (aproximativ 15x40 px) se suprapun putin intre cadre, iar trackerul (care leaga obiectele dupa suprapunerea chenarelor) nu mai recunoaste obiectul. Numarul mare de persoane detectate in jurul tintei creste riscul de confuzie.
+- Solutii planificate: relaxarea pragului de potrivire al trackerului (match_thresh) si regasirea tintei dupa pozitie si marime.
+
+## Imbunatatirea alegerii automate a tintei
+
+Problema observata: regula "cea mai mare persoana" alegea persoane aflate la marginea de jos a imaginii (cele mai apropiate de camera), care paraseau cadrul in cateva secunde. Dupa fiecare iesire din cadru, sistemul astepta inca 60 de cadre inainte de a alege o tinta noua.
+
+Modificari in `TargetSelector`:
+
+- la alegerea automata sunt ignorate obiectele al caror chenar se afla la mai putin de 30 px de marginea imaginii;
+- la alegerea automata sunt ignorate obiectele cu incredere sub 0.4;
+- daca tinta dispare langa margine, asteptarea este redusa de la 60 la 10 cadre.
+
+Alegerea prin click nu este afectata de aceste reguli.
+
+Rezultate (alegere automata, fara click-uri, acelasi clip):
+
+| Indicator               | Model vechi | Model nou | Model nou + alegere imbunatatita |
+|-------------------------|------------:|----------:|---------------------------------:|
+| Tinte alese             |           3 |         4 |                                3 |
+| Pierderi ale tintei     |          11 |         4 |                                5 |
+| Cadre cu tinta vizibila |   417 (66%) | 446 (71%) |                        604 (96%) |
+
+- Procentul de cadre cu tinta vizibila a crescut de la 71% la 96%, in principal prin eliminarea asteptarii inutile dupa iesirea tintei din cadru.
+- Numarul de pierderi a crescut usor (4 -> 5), dar pierderile ramase sunt foarte scurte (1-2 cadre), iar tinta este regasita imediat.
+- Ultima tinta a fost urmarita din cadrul 313 pana la finalul clipului (peste 10 secunde).
+
+## Drona virtuala cu control PID
+
+Camera dronei este o fereastra de 640x303 decupata din scena (1280x606, fara benzile negre), care se deplaseaza peste scena. La fiecare cadru, un regulator PID (cate unul pe axa orizontala si pe cea verticala) primeste distanta dintre tinta si centrul imaginii dronei si calculeaza viteza dronei.
+
+Parametri: Kp = 2.0, Ki = 0, Kd = 0.1, viteza maxima 300 px/s, zona moarta 8 px.
+
+Simplificare: detectia si trackerul ruleaza pe scena completa, iar drona "vede" doar obiectele din fereastra ei. Daca trackerul ar rula pe imaginea in miscare a dronei, persoanele mici ar fi pierdute la fiecare deplasare a camerei. Simplificarea este echivalenta cu o compensare perfecta a miscarii camerei.
+
+| Rulare                         | Tinte alese | Pierderi | Cadre cu tinta vizibila | Eroare medie de centrare |
+|--------------------------------|------------:|---------:|------------------------:|-------------------------:|
+| Alegere automata, fara click   |           4 |       17 |               400 (64%) |                    62 px |
+| Cu alegere manuala (click-uri) |          14 |       19 |               531 (85%) |                   111 px |
+| Alegere automata, Kp = 3.0     |           3 |       17 |               466 (74%) |                   140 px |
+
+- Drona gaseste singura tinta si o urmareste, mentinand-o in medie la 62 px de centrul imaginii (alegere automata).
+- Procentul de cadre cu tinta vizibila nu poate fi comparat cu rularile fara drona: drona vede doar o parte din scena, iar tinta poate fi aleasa doar dintre persoanele din imaginea dronei.
+- Aproximativ 180 de cadre fara tinta provin din trei asteptari de cate 60 de cadre dupa pierderea tintei. Tintele au fost pierdute departe de marginea imaginii dronei, cu incredere mica (0.16-0.21), deci a fost aplicata asteptarea completa.
+- La alegerea manuala, eroarea medie de centrare este mai mare, deoarece fiecare tinta noua este aleasa departe de centru, iar drona are nevoie de timp pentru a o aduce in centrul imaginii.
+- Prin alegerea succesiva a unor tinte aflate in directia dorita, operatorul poate deplasa drona pe toata scena, chiar fara comenzi directe de pilotare.
+- Drona urmareste tinta si cand aceasta alearga sau este aleasa intr-un colt al imaginii dronei: o aduce in centru fara sa ramana in urma.
+- Rularea cu Kp = 3.0 a dat o eroare medie de centrare mai mare (140 px). Cauza probabila nu este regulatorul: ultima tinta se afla in coltul scenei, iar fereastra dronei ajunsese la marginea scenei si nu se mai putea deplasa, deci tinta a ramas departe de centru indiferent de Kp. In plus, dupa cadrul 164 au fost alese alte tinte decat in rularea cu Kp = 2.0, deci rularile nu sunt direct comparabile. Am pastrat Kp = 2.0.
+- Limitare a metricii: eroarea medie de centrare include si momentele in care drona este blocata la marginea scenei.
